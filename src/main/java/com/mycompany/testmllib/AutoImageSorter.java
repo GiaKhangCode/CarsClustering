@@ -1,18 +1,11 @@
-/*
- * Click nbfs://nbhost/SystemFileSystem/Templates/Licenses/license-default.txt to change this license
- * Click nbfs://nbhost/SystemFileSystem/Templates/Classes/Class.java to edit this template
- */
 package com.mycompany.testmllib;
 
-/**
- *
- * @author SONY
- */
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 
-import org.apache.spark.ml.clustering.KMeans;
-import org.apache.spark.ml.clustering.KMeansModel;
+import org.apache.spark.ml.clustering.GaussianMixture;
+import org.apache.spark.ml.clustering.GaussianMixtureModel;
+import org.apache.spark.ml.evaluation.ClusteringEvaluator;
 import org.apache.spark.ml.feature.VectorAssembler;
 import org.apache.spark.sql.Dataset;
 import org.apache.spark.sql.Row;
@@ -32,23 +25,27 @@ import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
-import org.apache.spark.ml.clustering.GaussianMixture;
-import org.apache.spark.ml.clustering.GaussianMixtureModel;
 
 public class AutoImageSorter {
     public static void main(String[] args) {
         System.setOut(new PrintStream(System.out, true, StandardCharsets.UTF_8));
         
-        // --- CẤU HÌNH ĐƯỜNG DẪN ---
         System.setProperty("hadoop.home.dir", "C:\\hadoop");
-        String inputFolder = "C:\\Users\\SONY\\Documents\\NetBeansProjects\\TestMLLib\\data\\input_cars";      // Thư mục chứa ảnh gốc
-        String outputFolder = "C:\\Users\\SONY\\Documents\\NetBeansProjects\\TestMLLib\\data\\RGB_output_clusters_v5"; // Thư mục sẽ lưu ảnh sau phân cụm
-        int soLuongMauCung = 7; // Bạn muốn gom thành mấy nhóm màu? (K=5)
+        String inputFolder = "D:\\DoAn\\CarsClustering\\data\\input_cars";      
+        String outputFolder = "D:\\DoAn\\CarsClustering\\data\\RGB_output_clusters_v1"; 
 
         SparkSession spark = SparkSession.builder()
-                .appName("Auto Image Sorter")
-                .master("local[*]")
-                .getOrCreate();
+            .appName("Auto Image Sorter")
+            .master("spark://spark-master:7077")
+            .config("spark.driver.host", "26.77.66.216")
+            .config("spark.driver.bindAddress", "0.0.0.0")
+            .config("spark.driver.port", "7078")
+
+            // Bắt buộc mở: Ép Driver ngắt kết nối với Worker chết sau 120 giây
+            .config("spark.network.timeout", "120s")
+            .config("spark.executor.heartbeatInterval", "30s")
+
+            .getOrCreate();
 
         System.out.println("1. Đang đọc và phân tích màu sắc các tấm ảnh...");
         List<Row> rawData = new ArrayList<>();
@@ -60,17 +57,15 @@ public class AutoImageSorter {
             return;
         }
 
-        // Đọc từng ảnh và trích xuất RGB
         for (File file : listOfFiles) {
             if (file.isFile() && (file.getName().endsWith(".jpg") || file.getName().endsWith(".png"))) {
                 try {
                     BufferedImage img = ImageIO.read(file);
-                    if (img == null) continue; // Bỏ qua ảnh lỗi
+                    if (img == null) continue;
 
                     int width = img.getWidth();
                     int height = img.getHeight();
 
-                    // Tính toán tọa độ vùng trung tâm (Bỏ qua 25% mỗi cạnh)
                     int startX = (int) (width * 0.25);
                     int endX = (int) (width * 0.75);
                     int startY = (int) (height * 0.25);
@@ -79,7 +74,6 @@ public class AutoImageSorter {
                     int centerPixels = (endX - startX) * (endY - startY);
                     long sumR = 0, sumG = 0, sumB = 0;
 
-                    // Chỉ quét các pixel nằm trong vùng trung tâm
                     for (int x = startX; x < endX; x++) {
                         for (int y = startY; y < endY; y++) {
                             int pixel = img.getRGB(x, y);
@@ -89,12 +83,10 @@ public class AutoImageSorter {
                         }
                     }
 
-                    // Giá trị trung bình của từng kênh màu
                     double avgR = (double) sumR / centerPixels;
                     double avgG = (double) sumG / centerPixels;
                     double avgB = (double) sumB / centerPixels;
 
-                    // Đưa dữ liệu vào danh sách (Tên file, R, G, B)
                     rawData.add(RowFactory.create(file.getName(), avgR, avgG, avgB));
 
                 } catch (Exception e) {
@@ -103,7 +95,6 @@ public class AutoImageSorter {
             }
         }
 
-        // 2. Chuyển dữ liệu thành Spark DataFrame
         StructType schema = new StructType(new StructField[]{
                 new StructField("FileName", DataTypes.StringType, false, Metadata.empty()),
                 new StructField("R", DataTypes.DoubleType, false, Metadata.empty()),
@@ -113,39 +104,65 @@ public class AutoImageSorter {
 
         Dataset<Row> df = spark.createDataFrame(rawData, schema);
 
-        // 3. Chuẩn bị đặc trưng (Features) cho K-Means
         VectorAssembler assembler = new VectorAssembler()
                 .setInputCols(new String[]{"R", "G", "B"})
                 .setOutputCol("features");
 
         Dataset<Row> featureData = assembler.transform(df);
-
-        System.out.println("2. Bắt đầu huấn luyện Gaussian Mixture Model (GMM)...");
-        GaussianMixture gmm = new GaussianMixture()
-                .setK(soLuongMauCung)
-                .setFeaturesCol("features")
-                .setPredictionCol("cluster");
-
-        GaussianMixtureModel model = gmm.fit(featureData);
-        Dataset<Row> predictions = model.transform(featureData);
-
-        System.out.println("3. Đang phân loại ảnh vào các thư mục vật lý...");
         
-        // Lấy danh sách kết quả về chương trình Java để xử lý File
-        List<Row> results = predictions.select("FileName", "cluster").collectAsList();
+        // Cache dữ liệu để vòng lặp train nhiều mô hình không phải đọc lại RAM
+        featureData.cache();
+
+        System.out.println("2. Bắt đầu dò tìm K tối ưu cho Gaussian Mixture Model (GMM)...");
+        
+        int bestK = 2;
+        double bestSilhouette = -1.0;
+        GaussianMixtureModel bestModel = null;
+        Dataset<Row> bestPredictions = null;
+
+        ClusteringEvaluator evaluator = new ClusteringEvaluator()
+                .setFeaturesCol("features")
+                .setPredictionCol("cluster")
+                .setMetricName("silhouette");
+
+        // Dò K từ 2 đến 10 (Bạn có thể tăng maxK nếu tập ảnh quá đa dạng)
+        int maxK = 10;
+        for (int k = 2; k <= maxK; k++) {
+            GaussianMixture gmm = new GaussianMixture()
+                    .setK(k)
+                    .setFeaturesCol("features")
+                    .setPredictionCol("cluster")
+                    .setSeed(1L); // Fix seed để kết quả ổn định qua các lần chạy
+
+            GaussianMixtureModel model = gmm.fit(featureData);
+            Dataset<Row> predictions = model.transform(featureData);
+
+            double silhouette = evaluator.evaluate(predictions);
+            System.out.println("   - Thử nghiệm K = " + k + " -> Silhouette Score = " + silhouette);
+
+            if (silhouette > bestSilhouette) {
+                bestSilhouette = silhouette;
+                bestK = k;
+                bestModel = model;
+                bestPredictions = predictions;
+            }
+        }
+
+        System.out.println("=> K TỐI ƯU ĐƯỢC CHỌN LÀ: " + bestK + " (Score: " + bestSilhouette + ")");
+        System.out.println("3. Đang phân loại ảnh vào các thư mục vật lý theo cụm tối ưu...");
+        
+        List<Row> results = bestPredictions.select("FileName", "cluster").collectAsList();
 
         for (Row row : results) {
             String fileName = row.getString(0);
             int clusterId = row.getInt(1);
 
             try {
-                // Tạo thư mục Cluster nếu chưa có (Ví dụ: C:\data\output_clusters\Cluster_0)
                 Path clusterDirPath = Paths.get(outputFolder, "Cluster_" + clusterId);
                 if (!Files.exists(clusterDirPath)) {
                     Files.createDirectories(clusterDirPath);
                 }
 
-                // Copy ảnh từ thư mục gốc sang thư mục Cluster
                 Path sourcePath = Paths.get(inputFolder, fileName);
                 Path targetPath = Paths.get(clusterDirPath.toString(), fileName);
                 
@@ -159,7 +176,7 @@ public class AutoImageSorter {
         System.out.println("============================================");
         System.out.println("HOÀN THÀNH! Hãy mở thư mục " + outputFolder + " để xem phép màu.");
         System.out.println("============================================");
-
+        
         spark.stop();
     }
 }
