@@ -32,20 +32,27 @@ public class AutoImageSorter {
         
         System.setProperty("hadoop.home.dir", "C:\\hadoop");
         String inputFolder = "D:\\DoAn\\CarsClustering\\data\\input_cars";      
-        String outputFolder = "D:\\DoAn\\CarsClustering\\data\\RGB_output_clusters_v1"; 
+        String outputFolder = "D:\\DoAn\\CarsClustering\\data\\RGB_output_clusters_v2"; 
 
         SparkSession spark = SparkSession.builder()
-            .appName("Auto Image Sorter")
-            .master("spark://spark-master:7077")
+            .appName("AutoImageSorter")
+            .master("spark://26.77.66.216:7077")
+            
+            // Cấu hình định tuyến Driver
             .config("spark.driver.host", "26.77.66.216")
             .config("spark.driver.bindAddress", "0.0.0.0")
             .config("spark.driver.port", "7078")
-
-            // Bắt buộc mở: Ép Driver ngắt kết nối với Worker chết sau 120 giây
-            .config("spark.network.timeout", "120s")
-            .config("spark.executor.heartbeatInterval", "30s")
-
+            
+            // [QUAN TRỌNG] Ép TẤT CẢ (Driver + Worker 173 + Worker 128) dùng port 38000
+            .config("spark.blockManager.port", "38000")
+            
+            // Tối ưu RAM và mạng
+            .config("spark.executor.memory", "4g")
+            .config("spark.network.timeout", "800s")
+            .config("spark.executor.heartbeatInterval", "60s")
+            .config("spark.port.maxRetries", "10")
             .getOrCreate();
+
 
         System.out.println("1. Đang đọc và phân tích màu sắc các tấm ảnh...");
         List<Row> rawData = new ArrayList<>();
@@ -126,8 +133,8 @@ public class AutoImageSorter {
                 .setMetricName("silhouette");
 
         // Dò K từ 2 đến 10 (Bạn có thể tăng maxK nếu tập ảnh quá đa dạng)
-        int maxK = 10;
-        for (int k = 2; k <= maxK; k++) {
+        int maxK = 4;
+        for (int k = 4; k <= maxK; k++) {
             GaussianMixture gmm = new GaussianMixture()
                     .setK(k)
                     .setFeaturesCol("features")

@@ -1,0 +1,308 @@
+version: "3.8"
+
+networks:
+  spark-net:
+
+volumes:
+  airflow_db_data:
+  mongodb_data:
+  mssql_data:
+  spark_cache:
+
+services:
+  # ===== Airflow metadata DB =====
+  airflow-db:
+    image: postgres:13
+    container_name: airflow-db
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [spark-net]
+    restart: unless-stopped
+
+  # ===== Airflow 3 all-in-one (web + scheduler + dag-processor) =====
+  airflow:
+    build:
+      context: .
+      dockerfile: airflow.Dockerfile
+    image: airflow:3-mssql-mongo
+    container_name: airflow
+    hostname: airflow
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      spark-master:
+        condition: service_started
+    environment:
+      AIRFLOW__CORE__EXECUTOR: SequentialExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-db:5432/airflow
+      AIRFLOW__CORE__FERNET_KEY: "xJ8c3rH0y9z5Jp3LrVjzY0wq1i+6JrY2h7fQvQmJj1E="
+      AIRFLOW__WEBSERVER__WEB_SERVER_PORT: "8080"
+
+      # Info cho Spark (optional, dùng trong code)
+      SPARK_MASTER_URL: spark://spark-master:7077
+      SPARK_DRIVER_HOST: airflow
+      SPARK_LOCAL_IP: airflow
+    ports:
+      - "8082:8080"        # chỉ cần UI Airflow
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./plugins:/opt/airflow/plugins
+    command: >
+      bash -lc "
+        airflow db migrate &&
+        airflow standalone
+      "
+    networks:
+      - spark-net
+    restart: unless-stopped
+
+
+  # ===== Spark Master =====
+  spark-master:
+    image: bitnamilegacy/spark:3.5.0
+    container_name: spark-master
+    user: "1001:1001"
+    environment:
+      - SPARK_MODE=master
+      - SPARK_MASTER_HOST=spark-master
+      - SPARK_MASTER_PORT=7077
+      - SPARK_MASTER_WEBUI_PORT=8080
+      - SPARK_NO_DAEMONIZE=true
+      - HOME=/opt/bitnami/spark
+      - SPARK_JARS_IVY=/opt/bitnami/spark/.ivy2
+      - SPARK_LOCAL_DIRS=/tmp
+      - SPARK_RPC_AUTHENTICATION_ENABLED=no
+      - SPARK_RPC_ENCRYPTION_ENABLED=no
+      - SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED=no
+      - SPARK_SSL_ENABLED=no
+      - SPARK_MASTER_BIND_ADDRESS=0.0.0.0
+      - SPARK_MASTER_ADVERTISE_ADDRESS=26.77.66.216
+    ports:
+      - "7077:7077"
+      - "8081:8080"        # Master UI trên host:8081
+    volumes:
+      - spark_cache:/opt/bitnami/spark/.ivy2
+      - ./notebooks:/data
+      - ./dags:/opt/airflow/dags
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1 || nc -z 127.0.0.1 7077"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks: [spark-net]
+    restart: unless-stopped
+
+  # ===== Spark Worker 1 =====
+  spark-worker-1:
+    image: bitnamilegacy/spark:3.5.0
+    container_name: spark-worker-1
+    user: "1001:1001"
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=2G
+      - SPARK_WORKER_PORT=38082
+      - SPARK_WORKER_WEBUI_PORT=8081
+      - HOME=/opt/bitnami/spark
+      - SPARK_JARS_IVY=/opt/bitnami/spark/.ivy2
+      - SPARK_LOCAL_DIRS=/tmp
+    ports:
+      - "8084:8081"        # Worker 1 UI trên host:8084
+    volumes:
+      - spark_cache:/opt/bitnami/spark/.ivy2
+      - ./notebooks:/data
+      - ./dags:/opt/airflow/dags
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/ >/dev/null 2>&1 || jps >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks: [spark-net]
+    restart: unless-stopped
+
+  # ===== Spark Worker 2 (tùy chọn) =====
+  spark-worker-2:
+    image: bitnamilegacy/spark:3.5.0
+    container_name: spark-worker-2
+    user: "1001:1001"
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=2G
+      - SPARK_WORKER_PORT=38083
+      - SPARK_WORKER_WEBUI_PORT=8081
+      - HOME=/opt/bitnami/spark
+      - SPARK_JARS_IVY=/opt/bitnami/spark/.ivy2
+      - SPARK_LOCAL_DIRS=/tmp
+    ports:
+      - "8083:8081"        # Worker 2 UI trên host:8083
+    volumes:
+      - spark_cache:/opt/bitnami/spark/.ivy2
+      - ./notebooks:/data
+      - ./dags:/opt/airflow/dags
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/ >/dev/null 2>&1 || jps >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks: [spark-net]
+    restart: unless-stopped
+
+  # ===== MongoDB =====
+  mongodb:
+    image: mongo:6.0
+    container_name: mongodb
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: admin
+      MONGO_INITDB_ROOT_PASSWORD: admin123
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 })"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [spark-net]
+    restart: unless-stopped
+
+  # ===== Microsoft SQL Server 2022 =====
+  sqlserver2022:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: sqlserver2022
+    environment:
+      ACCEPT_EULA: "Y"
+      SA_PASSWORD: "YourStrong!Passw0rd"
+      MSSQL_PID: "Developer"
+    ports:
+      - "1433:1433"
+    volumes:
+      - mssql_data:/var/opt/mssql
+    healthcheck:
+      # lưu ý: $$ để escape biến môi trường trong YAML
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$SA_PASSWORD\" -No -Q \"SELECT 1\" -C || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    networks: [spark-net]
+    restart: unless-stopped
+
+  # ===== Jupyter (Spark driver) =====
+  jupyter:
+    image: jupyter/pyspark-notebook:python-3.11
+    container_name: spark-driver
+    hostname: spark-driver
+    user: "root"
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    ports:
+      - "8888:8888"   # Jupyter UI
+      - "4040:4040"   # Spark UI
+      - "38080:38080" # Driver RPC
+      - "38081:38081" # Driver Block Manager
+    volumes:
+      - ./notebooks:/home/jovyan/work
+      - ./spark-defaults.conf:/usr/local/spark/conf/spark-defaults.conf:ro
+      - ./notebooks:/data
+    environment:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      NB_UID: "1001"
+      NB_GID: "1001"
+      CHOWN_HOME: "yes"
+      CHOWN_EXTRA: "/data"
+      CHOWN_EXTRA_OPTS: "-R"
+      GRANT_SUDO: "yes"
+      
+      # [CỐT LÕI MẠNG] Ép PySpark bên trong Docker sử dụng đúng luật của Cluster
+      # 1. Ép mở port trên toàn bộ card mạng của container
+      SPARK_DRIVER_BIND_ADDRESS: "0.0.0.0"
+      
+      # 2. Ép Driver quảng bá IP VPN của máy Master để Worker biết đường gọi về
+      SPARK_DRIVER_HOST: "26.77.66.216"
+      SPARK_LOCAL_HOSTNAME: "26.77.66.216"
+      SPARK_PUBLIC_DNS: "26.77.66.216"
+      
+      # 3. Khóa cứng Port để khớp với cấu hình mapping của Docker
+      SPARK_DRIVER_PORT: "38080"
+      SPARK_DRIVER_BLOCKMANAGER_PORT: "38081"
+      
+    command: >
+      bash -lc "
+        python -m pip install -q --no-cache-dir --upgrade --force-reinstall pyspark==3.5.0 &&
+        start-notebook.sh --NotebookApp.token='' --NotebookApp.password=''
+      "
+    networks:
+      - spark-net
+    restart: unless-stopped
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.3
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    networks:
+      - spark-net
+    restart: unless-stopped
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.3
+    container_name: kafka
+    depends_on:
+      - zookeeper
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+
+    networks:
+      - spark-net
+    restart: unless-stopped
+  # ===== Spark Worker 3 (tùy chọn) =====  # ===== Kafka UI =====
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on:
+      - kafka
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_ZOOKEEPER: zookeeper:2181
+    ports:
+      - "8085:8080"
+    networks:
+      - spark-net
+    restart: unless-stopped
