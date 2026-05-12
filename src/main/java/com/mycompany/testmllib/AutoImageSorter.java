@@ -32,21 +32,15 @@ public class AutoImageSorter {
         
         System.setProperty("hadoop.home.dir", "C:\\hadoop");
         String inputFolder = "D:\\DoAn\\CarsClustering\\data\\input_cars";      
-        String outputFolder = "D:\\DoAn\\CarsClustering\\data\\RGB_output_clusters_v2"; 
+        String outputFolder = "D:\\DoAn\\CarsClustering\\data\\RGB_output_clusters_k4"; 
 
         SparkSession spark = SparkSession.builder()
             .appName("AutoImageSorter")
             .master("spark://26.77.66.216:7077")
-            
-            // Cấu hình định tuyến Driver
             .config("spark.driver.host", "26.77.66.216")
             .config("spark.driver.bindAddress", "0.0.0.0")
             .config("spark.driver.port", "7078")
-            
-            // [QUAN TRỌNG] Ép TẤT CẢ (Driver + Worker 173 + Worker 128) dùng port 38000
             .config("spark.blockManager.port", "38000")
-            
-            // Tối ưu RAM và mạng
             .config("spark.executor.memory", "4g")
             .config("spark.network.timeout", "800s")
             .config("spark.executor.heartbeatInterval", "60s")
@@ -54,7 +48,7 @@ public class AutoImageSorter {
             .getOrCreate();
 
 
-        System.out.println("1. Đang đọc và phân tích màu sắc các tấm ảnh...");
+        System.out.println("1. Đọc và phân tích màu sắc các tấm ản");
         List<Row> rawData = new ArrayList<>();
         File folder = new File(inputFolder);
         File[] listOfFiles = folder.listFiles();
@@ -116,11 +110,9 @@ public class AutoImageSorter {
                 .setOutputCol("features");
 
         Dataset<Row> featureData = assembler.transform(df);
-        
-        // Cache dữ liệu để vòng lặp train nhiều mô hình không phải đọc lại RAM
         featureData.cache();
 
-        System.out.println("2. Bắt đầu dò tìm K tối ưu cho Gaussian Mixture Model (GMM)...");
+        System.out.println("2. Chạy thuật toán Gaussian Mixture Model (GMM)...");
         
         int bestK = 2;
         double bestSilhouette = -1.0;
@@ -132,14 +124,13 @@ public class AutoImageSorter {
                 .setPredictionCol("cluster")
                 .setMetricName("silhouette");
 
-        // Dò K từ 2 đến 10 (Bạn có thể tăng maxK nếu tập ảnh quá đa dạng)
-        int maxK = 4;
-        for (int k = 4; k <= maxK; k++) {
+        int maxK = 10;
+        for (int k = 4; k <= 4; k++) {
             GaussianMixture gmm = new GaussianMixture()
                     .setK(k)
                     .setFeaturesCol("features")
                     .setPredictionCol("cluster")
-                    .setSeed(1L); // Fix seed để kết quả ổn định qua các lần chạy
+                    .setSeed(1L);
 
             GaussianMixtureModel model = gmm.fit(featureData);
             Dataset<Row> predictions = model.transform(featureData);
@@ -155,8 +146,8 @@ public class AutoImageSorter {
             }
         }
 
-        System.out.println("=> K TỐI ƯU ĐƯỢC CHỌN LÀ: " + bestK + " (Score: " + bestSilhouette + ")");
-        System.out.println("3. Đang phân loại ảnh vào các thư mục vật lý theo cụm tối ưu...");
+        System.out.println("K TỐI ƯU ĐƯỢC CHỌN LÀ: " + bestK + " (Score: " + bestSilhouette + ")");
+        System.out.println("3. Đang phân loại ảnh vào các thư mục theo cụm tối ưu");
         
         List<Row> results = bestPredictions.select("FileName", "cluster").collectAsList();
 
@@ -179,10 +170,7 @@ public class AutoImageSorter {
                 System.out.println("Lỗi khi copy file: " + fileName);
             }
         }
-
-        System.out.println("============================================");
-        System.out.println("HOÀN THÀNH! Hãy mở thư mục " + outputFolder + " để xem phép màu.");
-        System.out.println("============================================");
+        System.out.println("HOÀN THÀNH! Hãy mở thư mục " + outputFolder);
         
         spark.stop();
     }
